@@ -22,6 +22,7 @@ typedef enum {
     kStartMotor      = 259,
     kStopMotor       = 260,
     kGetMotorSensor  = 261,
+    kGetMotorSensorConversion = 262,
 } ePcToDspCommOpCodes;
 
 /* Message structure for messages from PC to DSP */
@@ -77,6 +78,7 @@ typedef enum {
     kAck = 0,
     kString = 1,
     kMotorSensor = 2,
+    kMotorSensorConversion = 3,
 } eDspToPcCommOpCodes;
 
 typedef struct {
@@ -96,11 +98,18 @@ typedef struct {
 } tDspToPcMessageMotorSensor;
 
 typedef struct {
+    uint32_t rise_to_rise_pi_numerator;
+    uint32_t rise_to_rise_pi_denominator;
+    uint64_t duty_cycle_parts_per_trillion;
+} tDspToPcMessageMotorSensorConversion;
+
+typedef struct {
     uint16_t op;
     union {
         uint8_t raw[COMM_MSG_SIZE - sizeof(uint16_t)];
         tDspToPcMessageString      msg_string;
         tDspToPcMessageMotorSensor msg_motor_sensor;
+        tDspToPcMessageMotorSensorConversion msg_motor_sensor_conversion;
     } payload;
 } tDspToPcMessage;
 
@@ -116,6 +125,11 @@ static_assert(sizeof(tDspToPcMessageString) <= COMM_PAYLOAD_MAX_BYTES, "String p
 static_assert(sizeof(tDspToPcMessageMotorSensor) <= COMM_PAYLOAD_MAX_BYTES, "MotorSensor payload too large");
 static_assert(sizeof(tPcToDspMessageGetMotorSensor) == 1u, "MotorSensor request layout changed");
 static_assert(sizeof(tCommMotorSensorEvent) == 9u, "MotorSensor event size changed");
+static_assert(sizeof(tDspToPcMessageMotorSensorConversion) == 16u, "MotorSensor conversion size changed");
+static_assert(offsetof(tDspToPcMessageMotorSensorConversion, rise_to_rise_pi_denominator) == 4u,
+              "MotorSensor conversion denominator offset changed");
+static_assert(offsetof(tDspToPcMessageMotorSensorConversion, duty_cycle_parts_per_trillion) == 8u,
+              "MotorSensor duty cycle offset changed");
 static_assert(offsetof(tCommMotorSensorEvent, applied_speed) == 7u, "MotorSensor PWM offset changed");
 static_assert(sizeof(((tPcToDspMessage *)0)->payload) == 48u, "RX payload size changed");
 static_assert(sizeof(((tDspToPcMessage *)0)->payload) == 48u, "TX payload size changed");

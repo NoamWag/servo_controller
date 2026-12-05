@@ -6,6 +6,7 @@
 #include "comm_manager.h"
 #include "motor_manager.h"
 #include "log_manager.h"
+#include "motor_controller.h"
 #include "Version.h"
 #include "pico/time.h"
 
@@ -225,6 +226,21 @@ static void process_new_messsage(void)
                 };
             }
 
+            comm_manager_prepare_tx(&message_tx, sizeof(message_tx));
+            break;
+        }
+
+        case kGetMotorSensorConversion: {
+            memset(&message_tx, 0, sizeof(message_tx));
+            message_tx.op = kMotorSensorConversion;
+            message_tx.payload.msg_motor_sensor_conversion = (tDspToPcMessageMotorSensorConversion){
+                // Divide wheel A's angle per tick by the A-to-B reduction ratio.
+                .rise_to_rise_pi_numerator =
+                    2u * MOTOR_GEAR_STAGE_1_DRIVING_TEETH * MOTOR_GEAR_STAGE_2_DRIVING_TEETH,
+                .rise_to_rise_pi_denominator = MOTOR_SENSOR_HIGHS_PER_WHEEL_A_REV
+                    * MOTOR_GEAR_STAGE_1_DRIVEN_TEETH * MOTOR_GEAR_STAGE_2_DRIVEN_TEETH,
+                .duty_cycle_parts_per_trillion = MOTOR_SENSOR_DUTY_CYCLE_PARTS_PER_TRILLION,
+            };
             comm_manager_prepare_tx(&message_tx, sizeof(message_tx));
             break;
         }

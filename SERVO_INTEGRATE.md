@@ -47,6 +47,24 @@ Both frames are exactly 50 bytes. All multibyte integers are little-endian. Byte
 - Python can pack requests with `struct.pack("<HB47x", 261, page)` and decode slots with `struct.unpack_from("<IBBBH", reply, 2 + 9 * i)` for slot indexes 0 through 4.
 - Each read covers up to the latest 400 events at page 0. For speed estimates, use consecutive edges of the same type within a stable motor setting and calculate elapsed time as `(later - earlier) & 0xFFFFFFFF`.
 
+## Output angle conversion query
+
+DSP 4.0 introduced `kGetMotorSensorConversion` (request opcode 262) for the GP22 sensor on motor 0. DSP 5.0 adds the measured duty cycle to that reply. The event log uses request opcode 261 and reply opcode 2.
+
+Send a 50-byte request with little-endian opcode 262 at offset 0 and zero-fill the remaining 48 bytes. In Python, use `struct.pack("<H48x", 262)`.
+
+| Reply offset | Type | Field |
+| --- | --- | --- |
+| 0 | `uint16_t` | `op = 3` (`kMotorSensorConversion`) |
+| 2 | `uint32_t` | Rise-to-rise numerator in multiples of pi |
+| 6 | `uint32_t` | Rise-to-rise denominator |
+| 10 | `uint64_t` | Measured high duty cycle in parts per trillion, `423080514580` |
+| 18 | 32 bytes | Zero padding |
+
+For DSP 5.0, read exactly 50 bytes and decode the fields with `struct.unpack_from("<HIIQ", reply)`. Verify opcode 3 and a nonzero denominator. Multiply the numerator by `math.pi` and divide by the denominator to get the unsigned output angle per rising-edge tick. The current mechanics produce `448/5488` times pi, equivalent to `4*pi/49` radians. For speed in radians per second, divide this angle by the wrap-safe rising-to-rising interval in seconds. The sign depends on the actual direction of rotation.
+
+Divide the duty-cycle field by `10**12` to get `0.423080514580`, or 42.3080514580%. This is the measured ratio of rising-to-falling time to rising-to-rising time. Assuming that measured time fraction represents the angular fraction, multiply the rising-to-rising angle by the duty cycle to estimate the rising-to-falling angle. DSP 4.0 zero-filled the duty-cycle bytes, so check the DSP version before using the field.
+
 ## Firmware implementation requirements
 
 - Keep a 400-entry live ring in `log_manager.c` and a separate snapshot for UART paging. The main loop decodes captured GPIO samples and records motor settings. The snapshot orders events by their internal timestamps.
