@@ -28,6 +28,22 @@ Measure steady output speed versus PWM under known conditions, beginning with mo
 
 Convert each rising-to-rising interval using the output angle returned by the DSP. Fit the steady-state PWM-to-speed relationship above the stall region. Use that model as a starting command for closed-loop speed control, then correct the command using measured speed. Motor 1 needs a sensor before the same feedback method can be applied to it.
 
+## Next week: estimate output position from GP22
+
+Start with an offline replay in the PC tool. Use qualified GP22 edges in capture order, with the 25 us quiet window and the timestamp of the first crossing in each accepted burst. Use wrap-safe elapsed times and set the first qualified rise to zero. For a run in a known, constant direction, accumulate signed output-wheel angles at the edge timestamps.
+
+| Qualified transition | Output angle traveled |
+| --- | ---: |
+| Rise to fall | 0.10850 rad (6.22 deg) |
+| Fall to rise | 0.14795 rad (8.48 deg) |
+| Rise to next rise | 4*pi/49 rad (14.69 deg) |
+
+The rising-to-falling estimate multiplies the full tick by the measured high fraction of 42.3080514580%. The falling-to-rising estimate uses the remaining fraction. Check that split on steady-speed captures at several PWM levels in both directions before relying on it at low speed or during acceleration.
+
+Plot the angle references at their original timestamps and linearly interpolate between consecutive edges. Keep the raw GP22 trace available for comparison. Verify that each complete rising-to-rising cycle advances the angle by one full tick.
+
+After validating the offline estimate, try a live estimator for the proposed DSP position loop. Estimate speed from recent qualified intervals using angle divided by elapsed time. Project from the last edge, bound the estimate at the next expected edge angle, and flag it as uncertain if that edge is overdue. GP22 provides relative position from the chosen reference. Absolute position requires a home reference. One GP22 channel cannot determine rotation direction, and a reversal can cross the same physical boundary again. Validate starts, coasting, and reversals before using the estimate for closed-loop positioning.
+
 ## Proposed DSP motor 0 position controller
 
 Implement the position loop on the DSP. Compute signed position error as target angle minus estimated angle. Use its sign to choose direction and its magnitude to set the running PWM. The preferred normal operating region is 800–1000. The proposed positioning experiment uses a PWM 800 startup kick and a lower, calibrated running range around 650–800 so the axis can slow near the target.
