@@ -14,6 +14,7 @@
 #define MOTOR2_DIR_B_PIN 21
 
 #define MOTOR_PWM_WRAP 1000u
+#define MOTOR_PWM_CLOCK_DIVIDER 32u
 
 typedef enum {
     kMotorStateIdle = 0,
@@ -91,9 +92,9 @@ void motor_manager_init(void)
     pwm_config config1 = pwm_get_default_config();
     pwm_config config2 = pwm_get_default_config();
 
-    pwm_config_set_clkdiv_int(&config1, 1);
+    pwm_config_set_clkdiv_int(&config1, MOTOR_PWM_CLOCK_DIVIDER);
     pwm_config_set_wrap(&config1, MOTOR_PWM_WRAP);
-    pwm_config_set_clkdiv_int(&config2, 1);
+    pwm_config_set_clkdiv_int(&config2, MOTOR_PWM_CLOCK_DIVIDER);
     pwm_config_set_wrap(&config2, MOTOR_PWM_WRAP);
 
     pwm_init(slice1, &config1, true);

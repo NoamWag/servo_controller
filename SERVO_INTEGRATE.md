@@ -104,3 +104,45 @@ A fresh COM5 snapshot contained 399 GP22 edges and one motor 0 stop record at 76
 | After motor 0 stop, PWM 0 | 19 | 284,648 | 63.24 | 26,664.5 | 8,373 | 9,387 | 0 |
 
 One additional same-code pair straddles the stop record, for 77 overall. The zero interval means two logged events shared a microsecond timestamp. The pre-stop figures describe the recorded events, which include repeated codes, so they do not establish the physical transition rate or minimum pulse width. The snapshot contains no preceding PWM command, and the PC has no verified highest-speed capture. This check sent only Get Log requests.
+
+## DSP 5.0 handoff for the Python agent
+
+Please update the PC conversion query for DSP 5.0. Send opcode 262 using `struct.pack("<H48x", 262)` and read exactly 50 bytes. Decode the reply with `struct.unpack_from("<HIIQ", reply)` and verify opcode 3. The fields after the opcode are the angle numerator, angle denominator, and measured GP22 high duty cycle in parts per trillion.
+
+The current reply values are 448, 5488, and 423080514580. The output angle per rising-edge tick is `math.pi * numerator / denominator` (about 0.25646 rad). The duty cycle is `duty_cycle / 10**12` (42.3080514580%). The estimated rising-to-falling angle is the tick angle times the duty cycle, assuming the measured time fraction represents the angular fraction.
+
+If the PC gates features by firmware version, accept DSP 5.0 and treat the duty-cycle field as available starting with that release. DSP 4.0 zero-filled those bytes. Opcode 261 event-log paging keeps the same layout. Please report the decoded fields after the first live UART test.
+
+
+## GP22 timing bursts in live capture
+
+The PC fetched a fresh 400-event snapshot over COM5. Below are the first ten decoded GP22 records in DSP page and slot order. The timestamps are the original microsecond values from the reply.
+
+| Record | Timestamp (us) | Edge | Delta from previous (us) |
+| ---: | ---: | --- | ---: |
+| 1 | 105898217 | rise | |
+| 2 | 105898220 | fall | 3 |
+| 3 | 105898224 | rise | 4 |
+| 4 | 105906989 | fall | 8765 |
+| 5 | 105906993 | rise | 4 |
+| 6 | 105906995 | fall | 2 |
+| 7 | 105916375 | rise | 9380 |
+| 8 | 105916378 | fall | 3 |
+| 9 | 105916382 | rise | 4 |
+| 10 | 105924299 | fall | 7917 |
+
+Edges alternate, but groups of transitions 2–4 us apart are separated by gaps of about 8–9 ms. These timings make the position chart rise sharply in short bursts because the PC applies a phase angle at each recorded edge. Please investigate whether the bursts are present at the GP22 input or introduced by DSP sample decoding or timestamp reconstruction.
+
+## PC-side GP22 deglitching proposal
+
+For angle and speed calculations, qualify each GP22 level change by requiring the new level to persist for 25 us. This is a starting value for the observed capture, where crossings in a burst were 2–4 us apart and neighboring bursts were about 8–9 ms apart. Keep the original events and timestamps available for the raw GP22 plot.
+
+Process edges in page and slot order using wrap-safe timestamp differences. Start a pending burst at the first transition away from the accepted level. Save its timestamp and restart the 25 us quiet window at each subsequent crossing. When the level has held for 25 us, emit one transition at the **first crossing's timestamp** if the settled level differs from the accepted level. Discard the entire burst if it settles back at the accepted level. For example, a rise/fall/rise burst that settles high counts as one rise timed at the first rise. A burst at the end of a snapshot needs a later observation to confirm the quiet window. Deduplicate overlapping snapshot records before continuing filter state across polls.
+
+Please replay the posted burst capture and a clean capture. Expect one qualified transition per burst and the clean transitions at their original timestamps. Confirm the threshold remains well below the shortest genuine high or low dwell at the highest tested motor speed.
+
+## Motor 0 profile observation at PWM 700 and 1000
+
+The PC Profile Motor sequence ran motor 0 in DSP direction 0 for 3 seconds each at requested PWM levels 100, 400, 700, and 1000. The operator observed that the slope of the cumulative-angle trace increased from 100 to 400 and again from 400 to 700. The traces for 700 and 1000 had practically the same slope. This is a visual comparison, and no numeric speed difference was recorded.
+
+Please check the DSP-side PWM mapping and applied output at requested levels 700 and 1000. In particular, verify whether the two requests result in distinct PWM compare values and output duty cycles. That will help determine whether the apparent speed plateau comes from the PWM path or from the motor response.
