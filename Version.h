@@ -1,7 +1,8 @@
 #ifndef VERSION_H
 #define VERSION_H
 
-#define VER_MAJOR 2
+/* Increment VER_MAJOR for every change that affects the UART API. */
+#define VER_MAJOR 3
 #define VER_MINOR 2
 
 #endif

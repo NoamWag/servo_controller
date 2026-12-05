@@ -5,7 +5,7 @@
 #include "hardware/irq.h"
 #include "comm_manager.h"
 #include "motor_manager.h"
-#include "motor_controller.h"
+#include "log_manager.h"
 #include "Version.h"
 #include "pico/time.h"
 
@@ -205,40 +205,24 @@ static void process_new_messsage(void)
         }
 
         case kGetMotorSensor: {
-            const tPcToDspMessageGetMotorSensor *msg_get_motor_sensor =
-                (const tPcToDspMessageGetMotorSensor *)&message_rx.payload.msg_get_motor_sensor;
-
+            uint8_t page = message_rx.payload.msg_get_motor_sensor.page;
+            if (page == 0u) {
+                log_manager_take_snapshot();
+            }
             memset(&message_tx, 0, sizeof(message_tx));
             message_tx.op = kMotorSensor;
 
-            if (msg_get_motor_sensor->motor != 0U) {
-                message_tx.payload.msg_motor_sensor.count = 0U;
-                comm_manager_prepare_tx(&message_tx, sizeof(message_tx));
-                break;
-            }
-
-            motor_controller_history_t history = {0};
-            motor_controller_get_history(&history);
-
-            uint8_t count = (history.num_filled > MOTOR_CONTROLLER_HISTORY_SIZE)
-                ? MOTOR_CONTROLLER_HISTORY_SIZE
-                : history.num_filled;
-            message_tx.payload.msg_motor_sensor.count = count;
-
-            for (uint8_t i = 0U; i < count; ++i) {
-                uint8_t src_index = (uint8_t)((history.index + MOTOR_CONTROLLER_HISTORY_SIZE - 1U - i)
-                                            % MOTOR_CONTROLLER_HISTORY_SIZE);
-                uint32_t sample_time = history.time_us[src_index];
-                uint8_t sample_dir = history.edge_up[src_index];
-
-                message_tx.payload.msg_motor_sensor.times[i] = sample_time;
-
-                if (sample_dir != 0U) {
-                    uint8_t bit_index = i % 8U;
-                    uint8_t byte_index = i / 8U;
-                    message_tx.payload.msg_motor_sensor.direction_bits[byte_index] |=
-                        (uint8_t)(1U << bit_index);
-                }
+            const log_entry_t *entries;
+            uint16_t count = log_manager_read_snapshot(
+                page * COMM_MOTOR_SENSOR_EVENTS_PER_PAGE, COMM_MOTOR_SENSOR_EVENTS_PER_PAGE, &entries);
+            for (uint16_t i = 0; i < count; ++i) {
+                message_tx.payload.msg_motor_sensor.events[i] = (tCommMotorSensorEvent){
+                    .time_us = (uint32_t)entries[i].time_us,
+                    .event = entries[i].event,
+                    .motor = entries[i].motor,
+                    .direction = entries[i].direction,
+                    .applied_speed = entries[i].applied_speed,
+                };
             }
 
             comm_manager_prepare_tx(&message_tx, sizeof(message_tx));

@@ -3,8 +3,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
-
-#include "motor_controller.h"
+#include <stddef.h>
 
 #pragma pack(push, 1)
 
@@ -12,6 +11,7 @@
 #define COMM_TX_PREFIX_BYTES 2
 #define COMM_PAYLOAD_MAX_BYTES (COMM_MSG_SIZE - sizeof(uint16_t))
 #define COMM_TX_PAYLOAD_BYTES COMM_PAYLOAD_MAX_BYTES
+#define COMM_MOTOR_SENSOR_EVENTS_PER_PAGE 5u
 
 /* Operation codes for communication from PC to DSP */
 typedef enum {
@@ -55,7 +55,7 @@ typedef struct {
 } tPcToDspMessageStopMotor;
 
 typedef struct {
-    uint8_t motor;
+    uint8_t page;
 } tPcToDspMessageGetMotorSensor;
 
 typedef struct {
@@ -84,9 +84,15 @@ typedef struct {
 } tDspToPcMessageString;
 
 typedef struct {
-    uint8_t count;
-    uint32_t times[MOTOR_CONTROLLER_HISTORY_SIZE];
-    uint8_t direction_bits[(MOTOR_CONTROLLER_HISTORY_SIZE + 7U) / 8U];
+    uint32_t time_us;
+    uint8_t event;
+    uint8_t motor;
+    uint8_t direction;
+    uint16_t applied_speed;
+} tCommMotorSensorEvent;
+
+typedef struct {
+    tCommMotorSensorEvent events[COMM_MOTOR_SENSOR_EVENTS_PER_PAGE];
 } tDspToPcMessageMotorSensor;
 
 typedef struct {
@@ -108,6 +114,15 @@ static_assert(sizeof(tPcToDspMessageStopMotor) <= COMM_PAYLOAD_MAX_BYTES, "StopM
 static_assert(sizeof(tPcToDspMessageGetMotorSensor) <= COMM_PAYLOAD_MAX_BYTES, "GetMotorSensor payload too large");
 static_assert(sizeof(tDspToPcMessageString) <= COMM_PAYLOAD_MAX_BYTES, "String payload too large");
 static_assert(sizeof(tDspToPcMessageMotorSensor) <= COMM_PAYLOAD_MAX_BYTES, "MotorSensor payload too large");
+static_assert(sizeof(tPcToDspMessageGetMotorSensor) == 1u, "MotorSensor request layout changed");
+static_assert(sizeof(tCommMotorSensorEvent) == 9u, "MotorSensor event size changed");
+static_assert(offsetof(tCommMotorSensorEvent, applied_speed) == 7u, "MotorSensor PWM offset changed");
+static_assert(sizeof(((tPcToDspMessage *)0)->payload) == 48u, "RX payload size changed");
+static_assert(sizeof(((tDspToPcMessage *)0)->payload) == 48u, "TX payload size changed");
+static_assert(offsetof(tPcToDspMessage, payload) == 2u, "RX payload offset changed");
+static_assert(offsetof(tDspToPcMessage, payload) == 2u, "TX payload offset changed");
+static_assert(sizeof(tPcToDspMessage) == 50u, "RX frame size changed");
+static_assert(sizeof(tDspToPcMessage) == 50u, "TX frame size changed");
 
 void comm_manager_init(void);
 void comm_manager_process(void);

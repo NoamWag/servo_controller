@@ -13,6 +13,7 @@ int main(void)
     motor_controller_init();
 
     while (true) {
+        motor_controller_process();
         comm_manager_process();
         motor_manager_process();
         tight_loop_contents();

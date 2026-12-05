@@ -1,7 +1,9 @@
 #include "motor_manager.h"
+#include "log_manager.h"
 
 #include "pico/stdlib.h"
 #include "hardware/pwm.h"
+#include "hardware/sync.h"
 
 #define MOTOR1_PWM_PIN 16
 #define MOTOR1_DIR_A_PIN 17
@@ -46,23 +48,21 @@ static void motor_apply_hw(eMotorId motor)
     uint dir_a_pin = (motor == kMotor1) ? MOTOR1_DIR_A_PIN : MOTOR2_DIR_A_PIN;
     uint dir_b_pin = (motor == kMotor1) ? MOTOR1_DIR_B_PIN : MOTOR2_DIR_B_PIN;
 
-    if (slot->state == kMotorStateIdle || slot->speed == 0U) {
-        gpio_put(dir_a_pin, 0);
-        gpio_put(dir_b_pin, 0);
-        pwm_set_gpio_level(pwm_pin, 0U);
-        slot->speed = 0U;
-        return;
-    }
-
-    if (slot->direction == kMotorDirectionForward) {
-        gpio_put(dir_a_pin, 1);
-        gpio_put(dir_b_pin, 0);
-    } else {
-        gpio_put(dir_a_pin, 0);
-        gpio_put(dir_b_pin, 1);
-    }
-
-    pwm_set_gpio_level(pwm_pin, clamp_speed(slot->speed));
+    uint16_t level = slot->state == kMotorStateIdle ? 0u : slot->speed;
+    bool reverse = level != 0u && slot->direction != kMotorDirectionForward;
+    uint32_t irq_state = save_and_disable_interrupts();
+    uint64_t applied_at_us = time_us_64();
+    gpio_put(dir_a_pin, level != 0u && !reverse);
+    gpio_put(dir_b_pin, reverse);
+    pwm_set_gpio_level(pwm_pin, level);
+    restore_interrupts(irq_state);
+    log_manager_append((log_entry_t){
+        .time_us = applied_at_us,
+        .event = kLogMotorSet,
+        .motor = motor,
+        .direction = reverse,
+        .applied_speed = level,
+    });
     slot->needs_update = false;
 }
 

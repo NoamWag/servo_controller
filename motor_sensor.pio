@@ -1,0 +1,5 @@
+.program motor_sensor
+
+.wrap_target
+    in pins, 1
+.wrap

@@ -40,7 +40,10 @@ add_executable(servo_controller
     comm_manager.c
     motor_manager.c
     motor_controller.c
+    log_manager.c
 )
+
+pico_generate_pio_header(servo_controller ${CMAKE_CURRENT_LIST_DIR}/motor_sensor.pio)
 
 pico_set_program_name(servo_controller "servo_controller")
 pico_set_program_version(servo_controller "0.1")
@@ -55,6 +58,8 @@ target_link_libraries(servo_controller
     hardware_uart
     hardware_irq
     hardware_pwm
+    hardware_pio
+    hardware_dma
 )
 
 # Add the standard include files to the build
