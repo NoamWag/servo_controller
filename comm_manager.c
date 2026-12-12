@@ -26,13 +26,14 @@ static volatile uint32_t s_rx_clock_count = 0;
 typedef enum {
     kReset = 0,
     kWaitRx,
-    kFrameReady,
+    kWaitPulse,
     kProcess,
     kInTx,
     kTxDone
 } comm_manager_state_t;
 
 static comm_manager_state_t s_state = kReset;
+static eMotorId s_pulse_motor;
 
 static volatile uint8_t s_rx_buffer[COMM_MSG_SIZE];
 static volatile uint8_t s_rx_index = 0;
@@ -205,6 +206,23 @@ static void process_new_messsage(void)
             break;
         }
 
+        case kPulseMotor: {
+            const tPcToDspMessagePulseMotor *pulse = &message_rx.payload.msg_pulse_motor;
+            s_pulse_motor = (eMotorId)pulse->motor;
+            memset(&message_tx, 0, sizeof(message_tx));
+            if (pulse_motor(s_pulse_motor, (eMotorDirection)pulse->direction,
+                            pulse->pwm, pulse->duration_us)) {
+                message_tx.op = kAck;
+                s_state = kWaitPulse;
+            } else {
+                message_tx.op = kString;
+                snprintf(message_tx.payload.msg_string.text,
+                         sizeof(message_tx.payload.msg_string.text), "Invalid pulse motor or direction");
+            }
+            comm_manager_prepare_tx(&message_tx, sizeof(message_tx));
+            break;
+        }
+
         case kGetMotorSensor: {
             uint8_t page = message_rx.payload.msg_get_motor_sensor.page;
             if (page == 0u) {
@@ -266,8 +284,14 @@ void comm_manager_process(void)
             break;
         
         case kProcess:
+            s_state = kInTx;
             process_new_messsage();
-            s_state = kInTx; 
+            break;
+
+        case kWaitPulse:
+            if (!motor_pulse_active(s_pulse_motor)) {
+                s_state = kInTx;
+            }
             break;
 
         case kInTx:

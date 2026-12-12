@@ -23,6 +23,7 @@ typedef enum {
     kStopMotor       = 260,
     kGetMotorSensor  = 261,
     kGetMotorSensorConversion = 262,
+    kPulseMotor      = 263,
 } ePcToDspCommOpCodes;
 
 /* Message structure for messages from PC to DSP */
@@ -53,6 +54,13 @@ typedef struct {
 
 typedef struct {
     uint8_t motor;
+    uint8_t direction;
+    uint16_t pwm;
+    uint32_t duration_us;
+} tPcToDspMessagePulseMotor;
+
+typedef struct {
+    uint8_t motor;
 } tPcToDspMessageStopMotor;
 
 typedef struct {
@@ -68,6 +76,7 @@ typedef struct {
         tPcToDspMessageSetTime         msg_set_time;
         tPcToDspMessageEcho            msg_echo;
         tPcToDspMessageStartMotor      msg_start_motor;
+        tPcToDspMessagePulseMotor      msg_pulse_motor;
         tPcToDspMessageStopMotor       msg_stop_motor;
         tPcToDspMessageGetMotorSensor  msg_get_motor_sensor;
     } payload;
@@ -124,6 +133,9 @@ static_assert(sizeof(tPcToDspMessageGetMotorSensor) <= COMM_PAYLOAD_MAX_BYTES, "
 static_assert(sizeof(tDspToPcMessageString) <= COMM_PAYLOAD_MAX_BYTES, "String payload too large");
 static_assert(sizeof(tDspToPcMessageMotorSensor) <= COMM_PAYLOAD_MAX_BYTES, "MotorSensor payload too large");
 static_assert(sizeof(tPcToDspMessageGetMotorSensor) == 1u, "MotorSensor request layout changed");
+static_assert(sizeof(tPcToDspMessagePulseMotor) == 8u, "PulseMotor request size changed");
+static_assert(offsetof(tPcToDspMessagePulseMotor, pwm) == 2u, "PulseMotor PWM offset changed");
+static_assert(offsetof(tPcToDspMessagePulseMotor, duration_us) == 4u, "PulseMotor duration offset changed");
 static_assert(sizeof(tCommMotorSensorEvent) == 9u, "MotorSensor event size changed");
 static_assert(sizeof(tDspToPcMessageMotorSensorConversion) == 16u, "MotorSensor conversion size changed");
 static_assert(offsetof(tDspToPcMessageMotorSensorConversion, rise_to_rise_pi_denominator) == 4u,

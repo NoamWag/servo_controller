@@ -18,6 +18,8 @@ typedef enum {
 void motor_manager_init(void);
 void motor_manager_process(void);
 void start_motor(eMotorId motor, eMotorDirection direction, uint16_t speed);
+bool pulse_motor(eMotorId motor, eMotorDirection direction, uint16_t pwm, uint32_t duration_us);
+bool motor_pulse_active(eMotorId motor);
 void stop_motor(eMotorId motor);
 
 #endif

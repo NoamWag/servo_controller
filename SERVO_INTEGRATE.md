@@ -146,3 +146,207 @@ Please replay the posted burst capture and a clean capture. Expect one qualified
 The PC Profile Motor sequence ran motor 0 in DSP direction 0 for 3 seconds each at requested PWM levels 100, 400, 700, and 1000. The operator observed that the slope of the cumulative-angle trace increased from 100 to 400 and again from 400 to 700. The traces for 700 and 1000 had practically the same slope. This is a visual comparison, and no numeric speed difference was recorded.
 
 Please check the DSP-side PWM mapping and applied output at requested levels 700 and 1000. In particular, verify whether the two requests result in distinct PWM compare values and output duty cycles. That will help determine whether the apparent speed plateau comes from the PWM path or from the motor response.
+
+## PC test request: direct PWM update versus a brief stop and restart
+
+**Motivation.** Sequential StartMotor commands were sent seconds apart and each received an ACK, but increasing PWM from a stalled setting did not reliably start motion. In the DSP, another StartMotor writes the new PWM immediately even when the motor is already commanded on. StopMotor sets PWM to zero and clears both direction GPIOs. The test isolates whether that brief drive-off interval changes startup behavior.
+
+Use DSP 5.1 at 4.68 kHz, motor 0, direction 0, and the same load and supply for both trials. First confirm that a direct start at 700 from rest still works as a baseline. For all commands, read the full 50-byte ACK before sending the next one.
+
+| Step | Trial A: direct update | Trial B: stop and restart |
+| --- | --- | --- |
+| 1 | Send StopMotor and wait for the wheel to come to rest. | Same. |
+| 2 | Send StartMotor at 650 and hold for 1 s after ACK. Confirm there are no qualified rising edges during the hold. | Same. |
+| 3 | Leave PWM at 650 for another 50 ms. | Send StopMotor. After its ACK, wait 50 ms. |
+| 4 | Send StartMotor at 700. Observe for up to 3 s, ending the trial early if the motor remains stalled. | Same. |
+| 5 | Send StopMotor and let the wheel settle before the next trial. | Same. |
+
+Alternate A and B for at least three pairs. If the comparison is inconclusive, repeat both trials using 750 as the target and keep all other settings the same. If the 50 ms stop consistently helps, repeat Trial B with 10 ms and 100 ms stop intervals to bracket the effect.
+
+For each run, record whether motion started, the time from the target motor_set timestamp to the first qualified GP22 rise, how many qualified rises followed while the target was held, and the motor_set PWM values and timestamps. Save raw Get Log captures frequently enough to retain the command markers in the 400-event ring. Expected motor_set sequences before the final stop are 650 -> 700 for A and 650 -> 0 -> 700 for B. If both sequences are confirmed and B reliably starts while A stalls, the drive-off interval matters. Missing or incorrect markers point back to the command path.
+
+### PC results for direct PWM update versus stop and restart
+
+Ran on COM5 with DSP 5.1, motor 0, direction 0, using the same setup throughout. The PWM carrier frequency was not measured by this UART test. Each command received a complete 50-byte ACK. The host held PWM 650 for 1 s after its ACK and waited 50 ms after the intermediate stop ACK in Trial B. Each target was held for the full 3 s observation window. The host waited 1.25 s after the initial stop before each trial. Trial B's DSP timestamps put the actual drive-off interval between 62.920 and 83.329 ms. The table uses the shared 25 us GP22 qualification filter.
+
+| Target PWM | Trial | Qualified rises during first second at 650 | First qualified rise after target (ms) | Qualified rises during target hold | DSP drive-off interval (ms) |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 700 | Direct baseline from rest | — | 91.275 | 54 | — |
+| 700 | 1A | 0 | 83.682 | 55 | — |
+| 700 | 1B | 8 (invalid stalled-start setup) | 134.764 | 55 | 79.984 |
+| 700 | 2A | 0 | 135.812 | 55 | — |
+| 700 | 2B | 0 | No motion | 0 | 62.920 |
+| 700 | 3A | 0 | No motion | 0 | — |
+| 700 | 3B | 0 | No motion | 0 | 83.329 |
+| 750 | 1A | 0 | 45.680 | 81 | — |
+| 750 | 1B | 0 | 95.088 | 80 | 75.099 |
+| 750 | 2A | 0 | 82.652 | 81 | — |
+| 750 | 2B | 0 | 106.552 | 81 | 76.038 |
+| 750 | 3A | 0 | 47.553 | 83 | — |
+| 750 | 3B | 8 (invalid stalled-start setup) | 61.192 | 83 | 65.369 |
+
+All trials retained the expected motor command sequence and final stop marker. At PWM 700, A started and B stalled in one usable pair, and both stalled in the other. At PWM 750, both started in both usable pairs, with the first rise later in B each time. The two pairs with movement during the PWM 650 hold are excluded from that paired comparison. A brief drive-off did not show a consistent benefit, so the conditional 10 ms and 100 ms follow-ups were skipped. The final cleanup stop was acknowledged.
+
+Raw 50-byte replies, command ACK timing, and every motor_set PWM/timestamp sequence were saved in the PC workspace as motor_start_test_20261205_171559.jsonl. The capture contains 39 complete snapshots and 13 partial snapshots. Partial reads were cut off at the hold deadline to prioritize the stop, and complete snapshots before and after provided the command markers.
+
+## DSP 5.2 motor 0 PWM on the direction input
+
+Motor 0 now holds GP16 (enable) high for nonzero commands. Direction 0 applies PWM to GP17 and holds GP18 low. Direction 1 applies PWM to GP18 and holds GP17 low. During PWM-low, the enabled bridge drives both motor terminals low. Stop and PWM 0 drive all three GPIOs low, disabling the bridge. Motor 1 continues to use PWM on enable.
+
+The PWM carrier is about 4.68 kHz and commands still use levels 0–1000. The UART layouts, opcodes, and motor event fields stay the same. A `motor_set` timestamp marks the start of the hardware update. A new PWM compare value takes effect at the next slice wrap.
+
+The firmware built successfully. Hardware validation is pending. On the PC, repeat the DSP 5.1 start-from-rest and descending sustain measurements for motor 0 using the same supply and load. Record results for both directions, using qualified GP22 rises to measure startup delay and sustained speed. This will show whether the new drive mode sustains motion at a lower command level.
+
+## DSP 5.2 PC validation results
+
+Tested motor 0 on COM5 on 2026-12-12. The DSP identified itself as version 5.2 and returned GP22 conversion fields 448, 5488, and 423080514580. The tests used the existing bench setup, with supply and load assumed to match the DSP 5.1 runs. No independent supply or load measurements were taken. All commands received full ACKs, every measurement retained the expected motor setting marker, and the final stop was acknowledged.
+
+| Direction | DSP 5.1 first ascending motion | DSP 5.2 first rise at PWM 550 | Lowest successful DSP 5.2 independent start | DSP 5.1 lowest active descending PWM | DSP 5.2 lowest active descending PWM |
+| --- | ---: | ---: | --- | ---: | --- |
+| Clockwise | 730 | 87.75 ms | 450, first rise at 119.89 ms | 650 | 380, 73.03 °/s |
+| Counterclockwise | 740 | 62.31 ms | 360, first rise at 184.65 ms | 630 | 340, 71.79 °/s |
+
+Both DSP 5.2 ascending sweeps started on the first tested setting, PWM 550. The DSP 5.1 counterclockwise reference is the repeat after the axis was manually freed. At PWM 1000, ascending speed was 939.15 °/s clockwise and 896.60 °/s counterclockwise on DSP 5.2, compared with 978.97 °/s and 897.16 °/s on DSP 5.1.
+
+The first descending settings below the movement criterion were 370 clockwise (zero qualified rises in the final 0.5 s) and 330 counterclockwise (one). The criterion is at least two qualified GP22 rises between 1.500 and 2.000 s after the motor setting timestamp. Sustained speed uses qualified edges from 1.000 to 2.000 s. DSP 5.2 sustained motion 270 PWM levels lower clockwise and 290 lower counterclockwise in these sweeps.
+
+After the sweeps, independent starts stepped down from 550 with a stop and a 2 s wait between trials. Clockwise at PWM 440 and counterclockwise at 350 produced no qualified rises during the 2 s window. Each setting was tried once. Startup delays and endpoints are observations from these runs.
+
+The full per-PWM report and the 217 raw UART snapshots are in the PC workspace under `dsp_5_2_motor_0_validation.md`, `dsp_5_2_motor_0_20261212_171808.jsonl`, and `dsp_5_2_motor_0_starts_20261212_172829.jsonl`.
+
+## DSP 5.2 motor 0 coast-down test
+
+Tested on COM5 on 2026-12-12 with DSP 5.2. Each run drove motor 0 for 2 s after the start ACK, sent STOP, and observed for 2 s after the stop ACK. PWM 550, 800, and 1000 were each tested three times in each direction. A second stop timestamped the end of observation while the output was already disabled. Pre-stop motion was confirmed in every run. The final stop was acknowledged.
+
+Coast-down is measured from the DSP stop timestamp to the final qualified GP22 transition using the 25 µs quiet-window filter and wrap-safe timestamps. The host timer measures from the PC serial write call through the complete 50-byte STOP ACK. The DSP handled STOP during that interval, so the send-to-last-edge interval is between the DSP coast-down time and that time plus the ACK round trip. The host-send column gives the lower and upper bounds on the median across three trials.
+
+| Direction | PWM | DSP STOP to last edge, median (range), ms | Host send to last edge, median bounds, ms | Host send to ACK, median (range), ms |
+| --- | ---: | ---: | ---: | ---: |
+| Clockwise | 550 | 74.7 (54.5–79.7) | 74.7–90.8 | 16.1 (11.1–17.0) |
+| Clockwise | 800 | 226.5 (217.5–242.1) | 226.5–249.2 | 14.8 (13.8–22.8) |
+| Clockwise | 1000 | 299.0 (293.8–314.7) | 299.0–312.9 | 11.7 (10.6–19.2) |
+| Counterclockwise | 550 | 76.2 (72.8–106.2) | 76.2–99.7 | 16.6 (16.0–23.5) |
+| Counterclockwise | 800 | 222.3 (214.9–233.0) | 222.3–246.1 | 16.6 (13.2–23.8) |
+| Counterclockwise | 1000 | 328.6 (304.0–372.8) | 328.6–347.4 | 16.2 (11.4–18.8) |
+
+Every trial had at least 1.63 s without a raw GP22 transition after the last raw edge. The sensor can miss residual movement within an edge interval. Treat the reported times as time to the last observable motion.
+
+Per-trial results and raw UART frames are in the PC workspace under `dsp_5_2_motor_0_stop_qpc_20261212_173502.csv` and `dsp_5_2_motor_0_stop_qpc_20261212_173502.jsonl`.
+
+## DSP 5.2 motor 0 validation summary
+
+PWM on the active direction input is the preferred motor 0 drive mode for this bench setup. It started from rest at lower PWM and sustained motion well below the DSP 5.1 limits. DSP 5.2 holds enable high during drive, applies PWM to the selected direction input, and drives enable and both direction inputs low on STOP.
+
+Tests ran on COM5 on 2026-12-12. Direction labels follow the app wiring convention. The supply and load were assumed to match the DSP 5.1 setup. GP22 edges used the 25 µs qualification filter.
+
+### Starting from rest and sustaining motion
+
+| Direction | Successful independent starts from rest | First lower start that failed | Lowest active descending PWM, DSP 5.1 → 5.2 | First inactive descending PWM, DSP 5.2 |
+| --- | --- | ---: | --- | ---: |
+| Clockwise | 450–550 in steps of 10 | 440 | 650 → 380 | 370 |
+| Counterclockwise | 360–550 in steps of 10 | 350 | 630 → 340 | 330 |
+
+Independent starts were made after a STOP and a 2 s wait. The motor was at rest between trials and its temperature was not controlled. Each startup setting was tried once. At the lowest successful settings, the first qualified rise was at 119.89 ms clockwise and 184.65 ms counterclockwise. In the ascending sweeps, both directions started at PWM 550 and continued in steps of 10 through 1000. The DSP 5.1 ascending sweeps first showed motion at 730 clockwise and 740 counterclockwise. The counterclockwise reference came from the repeat after the axis was manually freed.
+
+The descending sweeps started at 800 and dropped by 10 while the motor remained driven. An active setting produced at least two qualified rises in the final 0.5 s of the 2 s window. The two sweeps together demonstrated motion at every tested 10-point step from 380 through 1000 CW and 340 through 1000 CCW. The lower endpoints apply to reductions while already moving.
+
+### Output-axis angular velocity versus PWM
+
+Values are speed magnitudes in degrees per second. Ascending speed is measured from the first qualified rise after the PWM command through 2.000 s. Descending speed is measured between the first and last qualified edges in the 1.000–2.000 s window and reported only at active settings. A dash indicates that the sweep did not produce an active measurement for that setting.
+
+| PWM | Ascending CW | Ascending CCW | Descending CW | Descending CCW |
+| ---: | ---: | ---: | ---: | ---: |
+| 340 | — | — | — | 71.79 |
+| 350 | — | — | — | 80.42 |
+| 360 | — | — | — | 99.77 |
+| 370 | — | — | — | 114.74 |
+| 380 | — | — | 73.03 | 124.90 |
+| 390 | — | — | 95.98 | 139.11 |
+| 400 | — | — | 89.71 | 148.09 |
+| 410 | — | — | 93.10 | 166.41 |
+| 420 | — | — | 105.67 | 184.14 |
+| 430 | — | — | 138.88 | 197.15 |
+| 440 | — | — | 158.51 | 211.58 |
+| 450 | — | — | 178.83 | 226.05 |
+| 460 | — | — | 217.01 | 239.86 |
+| 470 | — | — | 227.44 | 255.69 |
+| 480 | — | — | 246.79 | 271.61 |
+| 490 | — | — | 249.82 | 283.88 |
+| 500 | — | — | 255.83 | 301.46 |
+| 510 | — | — | 266.93 | 318.42 |
+| 520 | — | — | 302.72 | 335.36 |
+| 530 | — | — | 301.30 | 348.97 |
+| 540 | — | — | 327.52 | 361.20 |
+| 550 | 245.43 | 336.87 | 348.74 | 369.14 |
+| 560 | 298.01 | 371.96 | 355.86 | 340.04 |
+| 570 | 316.85 | 396.73 | 372.80 | 372.96 |
+| 580 | 347.01 | 403.77 | 335.17 | 385.51 |
+| 590 | 354.51 | 410.36 | 410.61 | 404.80 |
+| 600 | 376.74 | 434.09 | 422.55 | 420.98 |
+| 610 | 395.41 | 433.21 | 400.38 | 441.64 |
+| 620 | 410.58 | 456.67 | 447.14 | 460.71 |
+| 630 | 426.50 | 450.01 | 404.28 | 420.03 |
+| 640 | 443.23 | 469.88 | 462.73 | 433.98 |
+| 650 | 456.40 | 476.00 | 442.92 | 460.51 |
+| 660 | 474.44 | 470.24 | 449.13 | 487.17 |
+| 670 | 486.69 | 474.34 | 500.52 | 511.87 |
+| 680 | 501.45 | 499.59 | 481.14 | 532.99 |
+| 690 | 516.24 | 543.17 | 545.00 | 544.70 |
+| 700 | 531.29 | 563.45 | 512.88 | 562.98 |
+| 710 | 538.95 | 568.74 | 523.61 | 587.68 |
+| 720 | 559.56 | 572.10 | 540.32 | 579.40 |
+| 730 | 573.68 | 563.98 | 554.32 | 553.70 |
+| 740 | 591.10 | 568.29 | 573.79 | 563.21 |
+| 750 | 605.14 | 581.06 | 590.91 | 577.42 |
+| 760 | 618.35 | 587.94 | 593.72 | 586.34 |
+| 770 | 636.55 | 611.42 | 604.19 | 597.68 |
+| 780 | 650.25 | 632.07 | 623.97 | 607.84 |
+| 790 | 664.86 | 652.40 | 636.02 | 626.04 |
+| 800 | 675.95 | 647.32 | 658.45 | 646.01 |
+| 810 | 688.60 | 660.61 | — | — |
+| 820 | 698.86 | 681.20 | — | — |
+| 830 | 717.28 | 709.03 | — | — |
+| 840 | 733.40 | 721.88 | — | — |
+| 850 | 747.58 | 721.92 | — | — |
+| 860 | 759.43 | 737.02 | — | — |
+| 870 | 770.78 | 745.30 | — | — |
+| 880 | 788.40 | 753.70 | — | — |
+| 890 | 800.88 | 760.99 | — | — |
+| 900 | 812.35 | 777.10 | — | — |
+| 910 | 829.78 | 785.45 | — | — |
+| 920 | 838.65 | 832.18 | — | — |
+| 930 | 853.14 | 826.26 | — | — |
+| 940 | 865.52 | 829.45 | — | — |
+| 950 | 880.47 | 837.75 | — | — |
+| 960 | 892.13 | 848.00 | — | — |
+| 970 | 901.92 | 862.25 | — | — |
+| 980 | 921.32 | 870.70 | — | — |
+| 990 | 929.44 | 897.99 | — | — |
+| 1000 | 939.15 | 896.60 | — | — |
+
+### Post-STOP output-axis travel versus pre-STOP angular velocity
+
+The GP22 calibration gives 14.6939° per full cycle, 6.2167° from rise to fall, and 8.4772° from fall to rise, at 42.3080514580% high duty cycle. Pre-STOP speed uses the last three complete rising-edge cycles before the DSP STOP marker. Travel is measured from the interpolated position at that marker to the final qualified edge, assuming continued rotation in the commanded direction. GP22 cannot resolve residual travel within the final partial interval.
+
+| Direction | PWM before STOP | Pre-STOP speed, median (range), °/s | Post-STOP travel, median (range), ° |
+| --- | ---: | ---: | ---: |
+| Clockwise | 550 | 333.8 (285.7–342.0) | 18.9 (12.6–19.0) |
+| Clockwise | 800 | 697.3 (677.3–714.8) | 94.4 (90.7–94.7) |
+| Clockwise | 1000 | 920.5 (867.5–942.5) | 149.9 (146.2–152.2) |
+| Counterclockwise | 550 | 311.7 (301.8–323.5) | 18.0 (16.9–21.1) |
+| Counterclockwise | 800 | 639.5 (626.8–651.6) | 87.1 (86.7–87.8) |
+| Counterclockwise | 1000 | 891.5 (866.8–897.2) | 156.1 (153.2–165.5) |
+
+Each stop setting had three trials. Travel increased with pre-STOP speed in both directions. The final stop was acknowledged.
+
+Per-PWM measurements and startup delays are in the PC workspace report `dsp_5_2_motor_0_validation.md`. Coast-down measurements and raw UART captures are linked in `dsp_5_2_motor_0_stop_test.md`.
+
+## DSP 6.0 timed motor pulse
+
+Check for DSP 6.0 before sending opcode 263 (`kPulseMotor`). Pack one 50-byte request with `struct.pack("<HBBHI40x", 263, motor, direction, pwm, duration_us)`. The fields start at offsets 0, 2, 3, 4 and 6 respectively. Motor IDs are 0 and 1. Direction 0 is forward and 1 is reverse. PWM is clamped to 1000. Zero PWM or zero duration stops the selected motor immediately. An invalid motor or direction returns a 50-byte string reply (opcode 1).
+
+Example: motor 0 forward at PWM 550 for 5 ms starts with `07 01 00 00 26 02 88 13 00 00`, followed by 40 zero bytes. The DSP stops any existing drive on that motor, preloads the PWM compare, waits for a carrier wrap, and starts the pulse. The main loop continues decoding GP22 while the pulse is active. At the first motor-manager check on or after the deadline, the DSP stops the motor and returns the 50-byte ACK (opcode 0). The shaft can continue to coast.
+
+Use one outstanding request. Set the PC read timeout above the pulse duration plus the usual UART/USB margin. The DSP accepts the next command after replying. A second command sent during a pulse cannot interrupt it. A timeout leaves pulse execution uncertain, so do not automatically retry a motion command.
+
+For bench validation, compare 5 ms, 30 ms, and 50 ms pulses in both directions. Read the event log after the ACK and compare the nonzero and stop `motor_set` timestamps to the requested duration. These timestamps measure software updates. Use a scope on enable and the selected direction input to measure the shortest physical bursts. Hardware timing validation is pending.
