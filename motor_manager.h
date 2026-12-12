@@ -22,4 +22,14 @@ bool pulse_motor(eMotorId motor, eMotorDirection direction, uint16_t pwm, uint32
 bool motor_pulse_active(eMotorId motor);
 void stop_motor(eMotorId motor);
 
+typedef struct {
+    float cw_deg_per_pulse;
+    float ccw_deg_per_pulse;
+} motor_calibration_t;
+
+void motor_calibration_start(void);
+bool motor_calibration_active(void);
+bool motor_calibration_succeeded(void);
+motor_calibration_t motor_calibration_get(void);
+
 #endif

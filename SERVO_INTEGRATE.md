@@ -350,3 +350,62 @@ Example: motor 0 forward at PWM 550 for 5 ms starts with `07 01 00 00 26 02 88 1
 Use one outstanding request. Set the PC read timeout above the pulse duration plus the usual UART/USB margin. The DSP accepts the next command after replying. A second command sent during a pulse cannot interrupt it. A timeout leaves pulse execution uncertain, so do not automatically retry a motion command.
 
 For bench validation, compare 5 ms, 30 ms, and 50 ms pulses in both directions. Read the event log after the ACK and compare the nonzero and stop `motor_set` timestamps to the requested duration. These timestamps measure software updates. Use a scope on enable and the selected direction input to measure the shortest physical bursts. Hardware timing validation is pending.
+
+## DSP 7.0 motor 0 pulse calibration
+
+| PC command | Opcode | Behavior |
+| --- | ---: | --- |
+| Calibrate motor 0 | 264 | Moves the motor, returns the two new factors after parking, or returns a string error (opcode 1) on failure. Allow 125 s for the reply. |
+| Read motor 0 calibration | 265 | Immediately reads the last successful factors from DSP RAM without moving the motor. Both are IEEE-754 quiet NaNs before the first success after reboot. A failed run preserves the previous pair. |
+
+Both requests are 50 bytes, with the little-endian opcode at offset 0 and 48 zero bytes. Both target motor 0. A successful reply has opcode 4, then two little-endian binary32 values at offsets 2 (CW) and 6 (CCW), followed by 40 zero bytes. Each factor is a positive output-axis angle in degrees per 10 ms pulse at PWM 1000. Use one outstanding request. During calibration the DSP continues processing pulses and GP22, and accepts the next UART request after replying. If a read times out, avoid automatically repeating the motion command.
+
+Suggested PC wrappers using the host's single-request exchange function, which writes one request and reads a complete 50-byte reply with the specified timeout in seconds:
+
+```python
+import struct
+
+def _calibration_request(exchange, opcode, timeout_s):
+    reply = exchange(struct.pack("<H48x", opcode), timeout_s=timeout_s)
+    if len(reply) != 50:
+        raise ValueError("Incomplete calibration reply")
+    op, cw, ccw = struct.unpack("<Hff40x", reply)
+    if op == 1:
+        raise RuntimeError(reply[2:].split(b"\x00", 1)[0].decode("ascii"))
+    if op != 4:
+        raise ValueError(f"Unexpected calibration reply opcode {op}")
+    return cw, ccw
+
+def calibrate_motor(exchange):
+    return _calibration_request(exchange, 264, 125)
+
+def get_motor_calibration(exchange):
+    return _calibration_request(exchange, 265, 1)
+```
+
+The DSP qualifies rising and falling edges after 25 µs of quiet in the DMA samples. It stops motor 0, waits for settling, then searches clockwise for a boundary with 2 ms pulses. Around the start and turnaround references it alternates direction and halves the pulse width down to 0.5 ms. Four misses at a width cause it to double the width up to 10 ms. Alignment drive ends as soon as a qualified edge is observed or the pulse expires. Multiple edges during one alignment step invalidate the reference.
+
+The DSP approaches each measurement start in the direction of travel. Each leg traverses four consecutive edge intervals (two full cycles, about 29.39°). It counts full 10 ms pulses including those with no transition, and includes crossings during coast. The estimate divides the two-cycle angle by that direction's pulse count. Between pulses the DSP allows at least 350 ms from the scheduled end and 350 ms from the last observed qualified edge. After the return leg it recrosses the starting boundary in both directions and leaves the bridge disabled. GP22 cannot resolve the final sub-edge offset.
+
+The run terminates on loss of capture continuity, boundary overshoot, exhausted alignment retries, or a 120 s deadline. PC bench check: after reboot, query for two NaNs (`math.isnan`), run calibration, then query again and compare the two float values with the successful run. Record repeatability, pulse counts and visible parking error under the intended load.
+
+## DSP 8.0 motor 0 position
+
+Request 266 (`kGetMotorPosition`) reads the last qualified GP22 boundary angle without moving the motor. Send a 50-byte little-endian request with 48 zero bytes after the opcode. The 50-byte reply contains opcode 5 at offset 0, an IEEE-754 binary32 angle in degrees at offset 2, and 44 zero bytes. The angle is signed, with CW positive and CCW negative, and accumulates across revolutions.
+
+```python
+import struct
+
+def get_motor_position(exchange):
+    reply = exchange(struct.pack("<H48x", 266), timeout_s=1)
+    op, degrees = struct.unpack("<Hf44x", reply)
+    if op != 5:
+        raise ValueError(f"Unexpected position reply opcode {op}")
+    return degrees
+```
+
+Display NaN as unknown. Position starts as NaN after reboot. When opcode 264 succeeds, the DSP assigns 0° to the final parking crossing. Between qualified edges it holds the last angle. In continuous motion the traversed high interval contributes about 6.22° and the low interval about 8.48°. STOP preserves the last drive direction while the shaft coasts. After a settled reversal the first crossing revisits the same boundary and contributes 0°.
+
+The direction model assumes the shaft follows the commanded drive and coasts in that direction after STOP. For a reversal, the DSP requires drive off and at least 350 ms since both drive-off and the last qualified edge, with GP22 decoding caught up. An unresolved reversal, a crossing timed at or before the direction change but qualified afterward, or a DMA capture gap invalidates the reference. A subsequent successful calibration establishes a new zero. Position uses the measured GP22 duty fraction to estimate the two angular intervals.
+
+PC bench check: query after boot and after calibration, then compare successive readings with the qualified GP22 log during a move and coast-down. For a settled reversal, check the angle at the first recrossing and the signed increment at the following edge.

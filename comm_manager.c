@@ -27,6 +27,7 @@ typedef enum {
     kReset = 0,
     kWaitRx,
     kWaitPulse,
+    kWaitCalibration,
     kProcess,
     kInTx,
     kTxDone
@@ -113,6 +114,17 @@ static void comm_manager_get_current_time(uint8_t *out_hr,
     *out_secs = (uint8_t)(total_secs % 60U);
     *out_min = (uint8_t)(total_mins % 60U);
     *out_hr = (uint8_t)(total_hours % 24U);
+}
+
+static void prepare_calibration_reply(void)
+{
+    motor_calibration_t factors = motor_calibration_get();
+    tDspToPcMessage reply = {.op = kMotorCalibration};
+    reply.payload.msg_motor_calibration = (tDspToPcMessageMotorCalibration){
+        .cw_deg_per_pulse = factors.cw_deg_per_pulse,
+        .ccw_deg_per_pulse = factors.ccw_deg_per_pulse,
+    };
+    comm_manager_prepare_tx(&reply, sizeof(reply));
 }
 
 static void process_new_messsage(void)
@@ -223,6 +235,22 @@ static void process_new_messsage(void)
             break;
         }
 
+        case kCalibrateMotor:
+            motor_calibration_start();
+            s_state = kWaitCalibration;
+            break;
+
+        case kGetMotorCalibration:
+            prepare_calibration_reply();
+            break;
+
+        case kGetMotorPosition: {
+            tDspToPcMessage reply = {.op = kMotorPosition};
+            reply.payload.motor_position_deg = motor_controller_position_deg();
+            comm_manager_prepare_tx(&reply, sizeof(reply));
+            break;
+        }
+
         case kGetMotorSensor: {
             uint8_t page = message_rx.payload.msg_get_motor_sensor.page;
             if (page == 0u) {
@@ -290,6 +318,19 @@ void comm_manager_process(void)
 
         case kWaitPulse:
             if (!motor_pulse_active(s_pulse_motor)) {
+                s_state = kInTx;
+            }
+            break;
+
+        case kWaitCalibration:
+            if (!motor_calibration_active()) {
+                if (motor_calibration_succeeded()) {
+                    prepare_calibration_reply();
+                } else {
+                    tDspToPcMessage reply = {.op = kString};
+                    strcpy(reply.payload.msg_string.text, "Calibration failed");
+                    comm_manager_prepare_tx(&reply, sizeof(reply));
+                }
                 s_state = kInTx;
             }
             break;

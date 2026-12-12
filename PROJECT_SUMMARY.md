@@ -2,7 +2,7 @@
 
 ## Overview
 
-This project is a Raspberry Pi Pico 2 firmware controller for a dual-motor servo-style drive system. The firmware uses UART command handling as the host interface and a motor state manager to drive PWM-controlled motor outputs through a simple L293D-style driver arrangement. The current firmware reports **DSP 6.0**.
+This project is a Raspberry Pi Pico 2 firmware controller for a dual-motor servo-style drive system. The firmware uses UART command handling as the host interface and a motor state manager to drive PWM-controlled motor outputs through a simple L293D-style driver arrangement. The current firmware reports **DSP 8.0**.
 
 ## Current state
 
@@ -23,6 +23,9 @@ All requests and replies are 50 bytes. Each starts with a little-endian 16-bit o
 | 261 | `kGetMotorSensor` | Read an event-log page |
 | 262 | `kGetMotorSensorConversion` | Read output-angle conversion and sensor duty cycle |
 | 263 | `kPulseMotor` | Apply PWM for a duration in microseconds, stop, then acknowledge |
+| 264 | `kCalibrateMotor` | Move motor 0 to measure and return CW and CCW degrees per 10 ms pulse at PWM 1000 |
+| 265 | `kGetMotorCalibration` | Read both stored factors. Both are NaN until the first successful run after boot. |
+| 266 | `kGetMotorPosition` | Read motor 0's signed output angle in degrees at the last qualified GP22 crossing. NaN means the reference is unknown. |
 
 For opcode 261, page 0 captures a fresh snapshot. Reply opcode 2 carries up to five 9-byte events, with event code 0 marking the end. A full 400-event capture fills pages 0 through 79 and ends with an empty page 80.
 
@@ -68,6 +71,8 @@ The firmware also includes a GP22 input capture module for edge timing on the se
 - The Python host can keep a raw view of GP22 and qualify edge bursts for motion analysis. The handoff specifies a 25 us quiet window and timestamps a confirmed transition at the first crossing in the burst.
 
 The capture path is implemented in `motor_controller.c` and `motor_sensor.pio`. `log_manager.c` holds the live ring and paging snapshot.
+
+A successful calibration sets the final parking boundary to 0°. The position estimator counts qualified GP22 intervals with CW positive and CCW negative, including coast-down. After a settled reversal, the first crossing revisits the previous boundary. A capture gap or an ambiguous reversal invalidates the position reference.
 
 ## GPIO assignment
 

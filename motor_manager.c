@@ -1,5 +1,7 @@
 #include "motor_manager.h"
+#include "motor_controller.h"
 #include "log_manager.h"
+#include <math.h>
 
 #include "pico/stdlib.h"
 #include "hardware/pwm.h"
@@ -30,6 +32,34 @@ typedef struct {
 } tMotorStateSlot;
 
 static tMotorStateSlot s_motors[kMotorCount];
+
+#define CAL_MEASURE_US 10000u
+#define CAL_SEARCH_US 2000u
+#define CAL_MIN_US 500u
+#define CAL_TIMEOUT_US 120000000u
+#define CAL_EDGES_PER_LEG 4u
+
+typedef enum {
+    kCalIdle, kAlignStart, kMeasureCw, kAlignTurn, kMeasureCcw, kAlignPark
+} calibration_phase_t;
+
+static motor_calibration_t s_factors = {NAN, NAN};
+static struct {
+    calibration_phase_t phase;
+    eMotorDirection direction;
+    uint32_t width_us;
+    uint32_t gap_count;
+    uint32_t observed_edges;
+    uint32_t pulse_start_edges;
+    unsigned crossings_left;
+    unsigned misses;
+    unsigned leg_edges;
+    unsigned pulses[2];
+    uint64_t deadline;
+    uint64_t settle_until;
+    bool evaluating_pulse;
+    bool succeeded;
+} s_cal;
 
 static uint16_t clamp_speed(uint16_t speed)
 {
@@ -75,6 +105,9 @@ static uint64_t motor_apply_hw(eMotorId motor)
         pwm_set_gpio_level(MOTOR2_PWM_PIN, level);
     }
     restore_interrupts(irq_state);
+    if (motor == kMotor1) {
+        motor_controller_set_drive(level != 0u, reverse, applied_at_us);
+    }
     log_manager_append((log_entry_t){
         .time_us = applied_at_us,
         .event = kLogMotorSet,
@@ -121,6 +154,8 @@ void motor_manager_init(void)
     }
 }
 
+static void calibration_process(void);
+
 void motor_manager_process(void)
 {
     for (int index = 0; index < kMotorCount; index++) {
@@ -128,6 +163,9 @@ void motor_manager_process(void)
             time_us_64() >= s_motors[index].pulse_end_us) {
             stop_motor((eMotorId)index);
         }
+    }
+    if (motor_calibration_active()) {
+        calibration_process();
     }
 }
 
@@ -195,4 +233,139 @@ void stop_motor(eMotorId motor)
     slot->state = kMotorStateIdle;
     slot->speed = 0U;
     motor_apply_hw(motor);
+}
+
+static void begin_alignment(calibration_phase_t phase, eMotorDirection first, unsigned crossings)
+{
+    s_cal.phase = phase;
+    s_cal.direction = first;
+    s_cal.crossings_left = crossings;
+    s_cal.width_us = CAL_SEARCH_US;
+    s_cal.misses = 0;
+}
+
+void motor_calibration_start(void)
+{
+    stop_motor(kMotor1);
+    motor_sensor_progress_t sensor = motor_controller_progress();
+    uint64_t now = time_us_64();
+    s_cal.gap_count = sensor.gaps;
+    s_cal.observed_edges = sensor.edges;
+    s_cal.deadline = now + CAL_TIMEOUT_US;
+    s_cal.settle_until = now + MOTOR_SETTLE_US;
+    s_cal.evaluating_pulse = false;
+    s_cal.succeeded = false;
+    s_cal.pulses[0] = s_cal.pulses[1] = 0;
+    // First find A clockwise, then make two round trips, ending clockwise.
+    begin_alignment(kAlignStart, kMotorDirectionForward, 5);
+}
+
+bool motor_calibration_active(void)
+{
+    return s_cal.phase != kCalIdle;
+}
+
+bool motor_calibration_succeeded(void)
+{
+    return s_cal.succeeded;
+}
+
+motor_calibration_t motor_calibration_get(void)
+{
+    return s_factors;
+}
+
+static bool measuring(void)
+{
+    return s_cal.phase == kMeasureCw || s_cal.phase == kMeasureCcw;
+}
+
+// Evaluate the entire pulse including coast. False means the reference was lost.
+static bool evaluate_pulse(uint32_t edges)
+{
+    if (measuring()) {
+        ++s_cal.pulses[s_cal.direction];
+        s_cal.leg_edges += edges;
+        if (s_cal.leg_edges > CAL_EDGES_PER_LEG) {
+            return false;
+        }
+        if (s_cal.leg_edges == CAL_EDGES_PER_LEG) {
+            if (s_cal.phase == kMeasureCw) {
+                // Recross E in reverse, then rock once and finish in reverse.
+                begin_alignment(kAlignTurn, kMotorDirectionReverse, 3);
+            } else {
+                begin_alignment(kAlignPark, kMotorDirectionForward, 2);
+            }
+        }
+        return true;
+    }
+
+    if (edges > 1u) {
+        return false;
+    }
+    if (edges == 0u) {
+        if (++s_cal.misses == 4u) {
+            if (s_cal.width_us == CAL_MEASURE_US) {
+                return false;
+            }
+            s_cal.width_us *= 2u;
+            if (s_cal.width_us > CAL_MEASURE_US) s_cal.width_us = CAL_MEASURE_US;
+            s_cal.misses = 0;
+        }
+        return true;
+    }
+    if (--s_cal.crossings_left != 0u) {
+        s_cal.direction = s_cal.direction == kMotorDirectionForward ?
+                          kMotorDirectionReverse : kMotorDirectionForward;
+        s_cal.width_us /= 2u;
+        if (s_cal.width_us < CAL_MIN_US) s_cal.width_us = CAL_MIN_US;
+        s_cal.misses = 0;
+    } else if (s_cal.phase == kAlignPark) {
+        const float degrees = 720.0 / (MOTOR_SENSOR_HIGHS_PER_WHEEL_A_REV *
+                                        MOTOR_WHEEL_A_REVS_PER_WHEEL_B_REV);
+        s_factors = (motor_calibration_t){degrees / s_cal.pulses[kMotorDirectionForward],
+                                          degrees / s_cal.pulses[kMotorDirectionReverse]};
+        s_cal.succeeded = true;
+        motor_controller_zero_at_last_edge();
+        s_cal.phase = kCalIdle;
+    } else {
+        s_cal.phase = s_cal.phase == kAlignStart ? kMeasureCw : kMeasureCcw;
+        s_cal.leg_edges = 0;
+        s_cal.width_us = CAL_MEASURE_US;
+    }
+    return true;
+}
+
+static void calibration_process(void)
+{
+    motor_sensor_progress_t sensor = motor_controller_progress();
+    uint64_t now = time_us_64();
+    if (now >= s_cal.deadline || sensor.gaps != s_cal.gap_count) {
+        stop_motor(kMotor1);
+        s_cal.phase = kCalIdle;
+        return;
+    }
+    if (sensor.edges != s_cal.observed_edges) {
+        s_cal.observed_edges = sensor.edges;
+        if (s_cal.settle_until < now + MOTOR_SETTLE_US) {
+            s_cal.settle_until = now + MOTOR_SETTLE_US;
+        }
+        if (!measuring() && motor_pulse_active(kMotor1)) {
+            stop_motor(kMotor1);
+        }
+    }
+    if (motor_pulse_active(kMotor1) || now < s_cal.settle_until || !sensor.caught_up) {
+        return;
+    }
+    if (s_cal.evaluating_pulse && !evaluate_pulse(sensor.edges - s_cal.pulse_start_edges)) {
+        // Drive is already off and settled. Keep the last successful pair.
+        s_cal.phase = kCalIdle;
+        return;
+    }
+    if (motor_calibration_active()) {
+        s_cal.pulse_start_edges = sensor.edges;
+        s_cal.evaluating_pulse = true;
+        pulse_motor(kMotor1, s_cal.direction, MOTOR_PWM_WRAP, s_cal.width_us);
+        s_cal.settle_until = s_motors[kMotor1].pulse_end_us + MOTOR_SETTLE_US;
+    }
 }

@@ -24,6 +24,9 @@ typedef enum {
     kGetMotorSensor  = 261,
     kGetMotorSensorConversion = 262,
     kPulseMotor      = 263,
+    kCalibrateMotor  = 264,
+    kGetMotorCalibration = 265,
+    kGetMotorPosition = 266,
 } ePcToDspCommOpCodes;
 
 /* Message structure for messages from PC to DSP */
@@ -88,6 +91,8 @@ typedef enum {
     kString = 1,
     kMotorSensor = 2,
     kMotorSensorConversion = 3,
+    kMotorCalibration = 4,
+    kMotorPosition = 5,
 } eDspToPcCommOpCodes;
 
 typedef struct {
@@ -113,12 +118,19 @@ typedef struct {
 } tDspToPcMessageMotorSensorConversion;
 
 typedef struct {
+    float cw_deg_per_pulse;
+    float ccw_deg_per_pulse;
+} tDspToPcMessageMotorCalibration;
+
+typedef struct {
     uint16_t op;
     union {
         uint8_t raw[COMM_MSG_SIZE - sizeof(uint16_t)];
         tDspToPcMessageString      msg_string;
         tDspToPcMessageMotorSensor msg_motor_sensor;
         tDspToPcMessageMotorSensorConversion msg_motor_sensor_conversion;
+        tDspToPcMessageMotorCalibration msg_motor_calibration;
+        float motor_position_deg;
     } payload;
 } tDspToPcMessage;
 
@@ -138,6 +150,11 @@ static_assert(offsetof(tPcToDspMessagePulseMotor, pwm) == 2u, "PulseMotor PWM of
 static_assert(offsetof(tPcToDspMessagePulseMotor, duration_us) == 4u, "PulseMotor duration offset changed");
 static_assert(sizeof(tCommMotorSensorEvent) == 9u, "MotorSensor event size changed");
 static_assert(sizeof(tDspToPcMessageMotorSensorConversion) == 16u, "MotorSensor conversion size changed");
+static_assert(sizeof(tDspToPcMessageMotorCalibration) == 8u, "Calibration reply size changed");
+static_assert(sizeof(((tDspToPcMessage *)0)->payload.motor_position_deg) == 4u,
+              "Motor position must occupy four bytes");
+static_assert(offsetof(tDspToPcMessageMotorCalibration, ccw_deg_per_pulse) == 4u,
+              "Calibration CCW offset changed");
 static_assert(offsetof(tDspToPcMessageMotorSensorConversion, rise_to_rise_pi_denominator) == 4u,
               "MotorSensor conversion denominator offset changed");
 static_assert(offsetof(tDspToPcMessageMotorSensorConversion, duty_cycle_parts_per_trillion) == 8u,
